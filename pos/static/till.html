@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pie shop POS: till</title>
+<style>
+  :root { --ink:#1f2328; --muted:#656d76; --line:#d8dee4; --bg:#f6f8fa; --accent:#0b5cad; --ok:#116329; --ok-bg:#ecfdf3; --warn:#9a3412; --warn-bg:#fff4ed; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  header { display:flex; gap:14px; align-items:center; padding:12px 20px; background:#fff; border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; }
+  header a { margin-left:auto; color:var(--accent); text-decoration:none; }
+  select, input, button { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:6px; background:#fff; color:var(--ink); }
+  button { cursor:pointer; }
+  button:disabled { opacity:.45; cursor:default; }
+  main { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(320px,1fr); gap:16px; padding:16px 20px; }
+  section { background:#fff; border:1px solid var(--line); border-radius:8px; padding:14px; }
+  h2 { font-size:14px; margin:0 0 10px; }
+  h3 { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:14px 0 6px; }
+  h3:first-child { margin-top:0; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px,1fr)); gap:8px; }
+  .product { text-align:left; padding:10px 12px; min-height:64px; display:flex; flex-direction:column; justify-content:space-between; }
+  .product:hover { border-color:var(--accent); }
+  .product .price { color:var(--muted); font-variant-numeric:tabular-nums; }
+  table { width:100%; border-collapse:collapse; }
+  td { padding:6px 4px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .qty button { padding:2px 8px; }
+  .total { display:flex; justify-content:space-between; font-size:22px; font-weight:600; margin:12px 0; font-variant-numeric:tabular-nums; }
+  .pay { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .pay button.big { padding:12px; font-weight:600; }
+  .pay button.cash { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .quick { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+  .banner { padding:10px 12px; border-radius:6px; margin-top:12px; }
+  .banner.ok { background:var(--ok-bg); color:var(--ok); }
+  .banner.warn { background:var(--warn-bg); color:var(--warn); }
+  .muted { color:var(--muted); }
+  .stats { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:8px; }
+  .stat { background:var(--bg); border-radius:6px; padding:8px 10px; }
+  .stat b { display:block; font-size:17px; font-variant-numeric:tabular-nums; }
+  .stack > section + section { margin-top:16px; }
+  @media (max-width:900px) { main { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Till</h1>
+  <select id="store"></select>
+  <a href="/">Stock ledger →</a>
+</header>
+
+<main>
+  <section>
+    <h2>Products</h2>
+    <div id="products"></div>
+  </section>
+
+  <div class="stack">
+    <section>
+      <h2>Current sale</h2>
+      <table><tbody id="cart"></tbody></table>
+      <div class="total"><span>Total</span><span id="total">R0.00</span></div>
+
+      <label class="muted" for="tendered">Cash received (R)</label>
+      <input id="tendered" type="number" min="0" step="0.10" placeholder="exact amount" style="width:100%">
+      <div class="quick" id="quick"></div>
+
+      <div class="pay">
+        <button class="big cash" id="pay-cash">Cash</button>
+        <button class="big" id="pay-card">Card</button>
+      </div>
+      <button id="clear" style="margin-top:8px; width:100%">Clear sale</button>
+      <div id="result"></div>
+    </section>
+
+    <section>
+      <h2>Today's takings</h2>
+      <div class="stats">
+        <div class="stat"><span class="muted">Gross</span><b id="gross">R0.00</b></div>
+        <div class="stat"><span class="muted">Cash</span><b id="cash">R0.00</b></div>
+        <div class="stat"><span class="muted">Card</span><b id="card">R0.00</b></div>
+      </div>
+      <table><tbody id="recent"></tbody></table>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const R = (cents) => "R" + (cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+let catalogue = [];
+let cart = new Map();   // code -> qty
+
+const store = () => $("store").value;
+const today = () => { const n = new Date(); return new Date(n - n.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const totalCents = () => [...cart].reduce((sum, [code, qty]) => sum + qty * catalogue.find((p) => p.code === code).price_cents, 0);
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.detail || res.statusText);
+  return body;
+}
+
+function renderProducts() {
+  const byCat = new Map();
+  catalogue.forEach((p) => { if (!byCat.has(p.category)) byCat.set(p.category, []); byCat.get(p.category).push(p); });
+  $("products").innerHTML = [...byCat].map(([cat, items]) => `
+    <h3>${esc(cat)}</h3>
+    <div class="grid">${items.map((p) => `
+      <button class="product" data-code="${esc(p.code)}"><span>${esc(p.name)}</span><span class="price">${R(p.price_cents)}</span></button>`).join("")}
+    </div>`).join("");
+  document.querySelectorAll(".product").forEach((b) => b.addEventListener("click", () => add(b.dataset.code, 1)));
+}
+
+function add(code, delta) {
+  const qty = (cart.get(code) || 0) + delta;
+  if (qty <= 0) cart.delete(code); else cart.set(code, qty);
+  $("result").innerHTML = "";
+  renderCart();
+}
+
+function renderCart() {
+  $("cart").innerHTML = [...cart].map(([code, qty]) => {
+    const p = catalogue.find((x) => x.code === code);
+    return `<tr><td>${esc(p.name)}</td>
+      <td class="qty"><button data-code="${esc(code)}" data-d="-1">−</button> ${qty} <button data-code="${esc(code)}" data-d="1">+</button></td>
+      <td class="num">${R(qty * p.price_cents)}</td></tr>`;
+  }).join("") || `<tr><td class="muted">Tap a product to start a sale.</td></tr>`;
+  document.querySelectorAll("#cart button").forEach((b) => b.addEventListener("click", () => add(b.dataset.code, Number(b.dataset.d))));
+  const total = totalCents();
+  $("total").textContent = R(total);
+  $("pay-cash").disabled = $("pay-card").disabled = total === 0;
+  const notes = [1000, 2000, 5000, 10000, 20000].filter((n) => n >= total);
+  $("quick").innerHTML = total ? notes.slice(0, 3).map((n) => `<button data-v="${n}">${R(n)}</button>`).join("") : "";
+  document.querySelectorAll("#quick button").forEach((b) => b.addEventListener("click", () => { $("tendered").value = (Number(b.dataset.v) / 100).toFixed(2); }));
+}
+
+async function pay(method) {
+  const body = { items: [...cart].map(([product, qty]) => ({ product, qty })), method };
+  if (method === "cash" && $("tendered").value !== "") body.tendered_cents = Math.round(Number($("tendered").value) * 100);
+  try {
+    const receipt = await api(`/api/stores/${store()}/till/sales`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    $("result").innerHTML = `<div class="banner ok">Sale ${receipt.sale_id}: ${R(receipt.total_cents)} by ${receipt.method}.` +
+      (receipt.method === "cash" ? ` <b>Change: ${R(receipt.change_cents)}</b>` : "") + `</div>`;
+    cart.clear(); $("tendered").value = ""; renderCart(); loadTakings();
+  } catch (e) {
+    $("result").innerHTML = `<div class="banner warn">${esc(e.message)}</div>`;
+  }
+}
+
+async function loadTakings() {
+  const [summary, sales] = await Promise.all([
+    api(`/api/stores/${store()}/till/summary?date=${today()}`),
+    api(`/api/stores/${store()}/till/sales?date=${today()}`),
+  ]);
+  $("gross").textContent = R(summary.gross_cents);
+  $("cash").textContent = R(summary.cash_cents);
+  $("card").textContent = R(summary.card_cents);
+  $("recent").innerHTML = sales.slice(-8).reverse().map((s) => `
+    <tr><td class="muted">${s.happened_at.slice(11, 16)}</td>
+        <td>${s.lines.map((l) => `${l.qty} × ${esc(l.name)}`).join(", ")}</td>
+        <td class="muted">${s.method}</td><td class="num">${R(s.total_cents)}</td></tr>`).join("")
+    || `<tr><td class="muted">No sales yet today.</td></tr>`;
+}
+
+async function init() {
+  const stores = await api("/api/stores");
+  $("store").innerHTML = stores.map((s) => `<option value="${esc(s.code)}">${esc(s.name)}</option>`).join("");
+  catalogue = await api("/api/products");
+  renderProducts(); renderCart(); loadTakings();
+  $("store").addEventListener("change", () => { cart.clear(); renderCart(); loadTakings(); });
+  $("pay-cash").addEventListener("click", () => pay("cash"));
+  $("pay-card").addEventListener("click", () => pay("card"));
+  $("clear").addEventListener("click", () => { cart.clear(); $("tendered").value = ""; $("result").innerHTML = ""; renderCart(); });
+}
+init();
+</script>
+</body>
+</html>

@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pie shop POS: stock ledger</title>
+<style>
+  :root { --ink:#1f2328; --muted:#656d76; --line:#d8dee4; --bg:#f6f8fa; --warn:#9a3412; --warn-bg:#fff4ed; --ok:#116329; --ok-bg:#ecfdf3; --accent:#0b5cad; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:end; padding:14px 20px; background:#fff; border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0 16px 0 0; align-self:center; }
+  label { display:flex; flex-direction:column; font-size:12px; color:var(--muted); gap:3px; }
+  select, input, button { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:6px; background:#fff; color:var(--ink); }
+  button { cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  main { display:grid; grid-template-columns: minmax(0,1.3fr) minmax(0,1fr); gap:16px; padding:16px 20px; }
+  section { background:#fff; border:1px solid var(--line); border-radius:8px; padding:14px; min-width:0; }
+  section h2 { font-size:14px; margin:0 0 10px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:12px; color:var(--muted); font-weight:600; }
+  td.num, th.num { text-align:right; font-variant-numeric: tabular-nums; }
+  tr.clickable { cursor:pointer; }
+  tr.clickable:hover { background:var(--bg); }
+  tr.selected { background:#eaf2fb; }
+  tr.missing td { color:var(--warn); background:var(--warn-bg); }
+  .tag { display:inline-block; padding:0 6px; border-radius:10px; font-size:11px; background:var(--bg); border:1px solid var(--line); color:var(--muted); }
+  .tag.warn { color:var(--warn); background:var(--warn-bg); border-color:#fed7aa; }
+  .muted { color:var(--muted); }
+  .banner { padding:8px 10px; border-radius:6px; margin-bottom:10px; }
+  .banner.ok { background:var(--ok-bg); color:var(--ok); }
+  .banner.warn { background:var(--warn-bg); color:var(--warn); }
+  .stack > section + section { margin-top:16px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Stock ledger</h1>
+  <label>Store <select id="store"></select></label>
+  <label>Stock as of <input id="asof" type="datetime-local" step="1"></label>
+  <button id="now">Everything entered</button>
+  <label>Trading day <input id="day" type="date"></label>
+  <button id="check" class="primary">Check day</button>
+  <a href="/till" style="margin-left:auto; align-self:center; color:var(--accent); text-decoration:none">← Till</a>
+</header>
+
+<main>
+  <section>
+    <h2>Stock <span id="stock-when" class="muted"></span></h2>
+    <table>
+      <thead><tr><th>Item</th><th>Location</th><th>Batch</th><th>Expires</th><th class="num">Qty</th></tr></thead>
+      <tbody id="stock"></tbody>
+    </table>
+  </section>
+
+  <div class="stack">
+    <section>
+      <h2>Day check</h2>
+      <div id="daycheck" class="muted">Choose a day and press "Check day".</div>
+    </section>
+    <section>
+      <h2>History <span id="hist-item" class="muted">(click an item)</span></h2>
+      <table>
+        <thead><tr><th>Happened</th><th>Event</th><th>Where</th><th class="num">Qty</th><th>Batches</th></tr></thead>
+        <tbody id="history"></tbody>
+      </table>
+    </section>
+    <section>
+      <h2>Chip portioning</h2>
+      <table>
+        <thead><tr><th>Happened</th><th>Portions</th><th class="num">Used</th><th class="num">Expected</th><th class="num">Yield</th></tr></thead>
+        <tbody id="portioning"></tbody>
+      </table>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let selectedSku = null;
+
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtQty = (q, unit) => unit === "g" ? `${(q / 1000).toFixed(2)} kg` : String(q);
+const fmtTs = (ts) => ts ? ts.replace("T", " ").slice(0, 16) : "";
+const store = () => $("store").value;
+
+async function api(path) {
+  const res = await fetch(path);
+  if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+  return res.json();
+}
+
+function asOfParam() {
+  const v = $("asof").value;
+  return v ? `?as_of=${encodeURIComponent(v.length === 16 ? v + ":00" : v)}` : "";
+}
+
+async function loadStock() {
+  const rows = await api(`/api/stores/${store()}/stock${asOfParam()}`);
+  $("stock-when").textContent = $("asof").value ? `as of ${fmtTs($("asof").value)}` : "(everything entered)";
+  $("stock").innerHTML = rows.map((r) => `
+    <tr class="clickable ${r.missing ? "missing" : ""} ${r.sku === selectedSku ? "selected" : ""}" data-sku="${esc(r.sku)}">
+      <td>${esc(r.item)}</td>
+      <td>${esc(r.location)}</td>
+      <td>${r.missing ? '<span class="tag warn">not in ledger</span>' : esc(r.batch_code || "#" + r.batch_id)}</td>
+      <td>${esc(r.expiry_date || "")}</td>
+      <td class="num">${fmtQty(r.qty, r.unit)}</td>
+    </tr>`).join("") || `<tr><td colspan="5" class="muted">No stock.</td></tr>`;
+  document.querySelectorAll("#stock tr.clickable").forEach((tr) =>
+    tr.addEventListener("click", () => { selectedSku = tr.dataset.sku; loadStock(); loadHistory(); }));
+}
+
+async function loadHistory() {
+  if (!selectedSku) return;
+  const rows = await api(`/api/stores/${store()}/items/${encodeURIComponent(selectedSku)}/history${asOfParam()}`);
+  $("hist-item").textContent = selectedSku;
+  $("history").innerHTML = rows.map((r) => {
+    const tags = [
+      r.late_entry ? `<span class="tag" title="recorded ${esc(fmtTs(r.recorded_at))}">entered later</span>` : "",
+      r.reversed ? '<span class="tag warn">reversed</span>' : "",
+    ].join(" ");
+    const batches = r.allocations.length
+      ? r.allocations.map((a) => a.batch_id === null
+          ? `<span class="tag warn">${-a.qty} missing</span>`
+          : `${-a.qty} from #${a.batch_id}`).join(", ")
+      : (r.batch_id ? `#${r.batch_id}${r.expiry_date ? " (exp " + esc(r.expiry_date) + ")" : ""}` : "");
+    const what = esc(r.type) + (r.reason ? ` <span class="muted">(${esc(r.reason)})</span>` : "");
+    return `<tr><td>${fmtTs(r.happened_at)} ${tags}</td><td>${what}</td><td>${esc(r.location)}</td>
+            <td class="num">${r.qty > 0 ? "+" : ""}${r.qty}</td><td>${batches}</td></tr>`;
+  }).join("") || `<tr><td colspan="5" class="muted">No events.</td></tr>`;
+}
+
+async function loadPortioning() {
+  const rows = await api(`/api/stores/${store()}/portioning`);
+  $("portioning").innerHTML = rows.map((r) => `
+    <tr><td>${fmtTs(r.happened_at)} ${r.reversed ? '<span class="tag warn">reversed</span>' : ""}</td>
+        <td>${Object.entries(r.portions).map(([k, v]) => `${v} × ${esc(k)}`).join(", ")}</td>
+        <td class="num">${r.grams_used} g</td>
+        <td class="num">${r.expected_g} g</td>
+        <td class="num">${r.yield_pct}%</td></tr>`).join("") || `<tr><td colspan="5" class="muted">None yet.</td></tr>`;
+}
+
+async function checkDay() {
+  const day = $("day").value;
+  if (!day) return;
+  const r = await api(`/api/stores/${store()}/days/${day}/check`);
+  const parts = [];
+  parts.push(r.ok
+    ? `<div class="banner ok">Ready to close: every movement had stock behind it.</div>`
+    : `<div class="banner warn">Can't close: ${r.deficits.length} movement(s) took stock that wasn't entered. Usually a missing or wrongly timed bake or portioning entry.</div>`);
+  if (r.deficits.length) {
+    parts.push(`<table><thead><tr><th>When</th><th>Item</th><th class="num">Missing</th></tr></thead><tbody>${
+      r.deficits.map((d) => `<tr class="missing"><td>${fmtTs(d.happened_at)}</td><td>${esc(d.item)}</td><td class="num">${d.missing_qty}</td></tr>`).join("")
+    }</tbody></table>`);
+  }
+  if (r.expiring_today.length) {
+    parts.push(`<p class="muted">Last selling day today (bin at close if unsold): ${
+      r.expiring_today.map((e) => `${e.qty} × ${esc(e.item)}`).join(", ")}</p>`);
+  }
+  if (r.overdue.length) {
+    parts.push(`<p class="muted">Past expiry and still on hand: ${
+      r.overdue.map((e) => `${e.qty} × ${esc(e.item)}`).join(", ")}</p>`);
+  }
+  $("daycheck").innerHTML = parts.join("");
+}
+
+async function refresh() {
+  try {
+    await Promise.all([loadStock(), loadHistory(), loadPortioning()]);
+    if ($("day").value) await checkDay();
+  } catch (e) {
+    $("daycheck").innerHTML = `<div class="banner warn">${esc(e.message)}</div>`;
+  }
+}
+
+async function init() {
+  const stores = await api("/api/stores");
+  $("store").innerHTML = stores.map((s) => `<option value="${esc(s.code)}">${esc(s.name)}</option>`).join("");
+  const now = new Date();
+  $("day").value = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  $("store").addEventListener("change", () => { selectedSku = null; $("history").innerHTML = ""; $("hist-item").textContent = "(click an item)"; refresh(); });
+  $("asof").addEventListener("change", refresh);
+  $("now").addEventListener("click", () => { $("asof").value = ""; refresh(); });
+  $("check").addEventListener("click", checkDay);
+  $("day").addEventListener("change", checkDay);
+  refresh();
+}
+init();
+</script>
+</body>
+</html>
